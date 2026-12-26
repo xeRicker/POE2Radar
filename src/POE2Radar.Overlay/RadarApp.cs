@@ -3101,6 +3101,7 @@ public sealed class RadarApp : IDisposable
                     accessible = n.Accessible, completed = n.Completed, kind = n.Kind,
                     x = (int)n.X, y = (int)n.Y, map = n.MapName, code = n.MapCode,
                     gridX = n.GridX, gridY = n.GridY, tags = n.Tags,
+                    reward = n.HideoutReward, rewardScarce = n.HideoutRewardScarce,
                 }),
         };
     }
@@ -3369,6 +3370,11 @@ public sealed class RadarApp : IDisposable
             var label = matched ?? (isTracked || isNav || isArrow
                 ? (n.Tags is { Count: > 0 } ? n.Tags[0] : (string.IsNullOrEmpty(n.MapName) ? null : n.MapName))
                 : null);   // icon-only fogged marks carry no label (icons alone)
+            // Player Hideout nodes: show the reward (and flag scarce ones) instead of the generic kind label.
+            if (n.Kind == Poe2Atlas.PlayerHideoutKind)
+                label = string.IsNullOrEmpty(n.HideoutReward)
+                    ? Poe2Atlas.PlayerHideoutKind
+                    : (n.HideoutRewardScarce ? n.HideoutReward + " (scarce)" : n.HideoutReward);
             string? color = matched != null && _settings.AtlasHighlightColors.TryGetValue(matched, out var c) ? c
                 : (groupColor != null && !string.IsNullOrEmpty(n.MapName) && groupColor.TryGetValue(n.MapName, out var gc) ? gc : null);
             // Route to NAV tiles that aren't already done — independent of the ring/arrow toggles.

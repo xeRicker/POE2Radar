@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace POE2Radar.Core.Game;
 
 /// <summary>
@@ -131,7 +133,8 @@ public sealed class Poe2Atlas
         float X, float Y, float W, float H, float Scale, bool Visible, int IconType,
         int GridX, int GridY, string MapName, string MapCode, IReadOnlyList<string> Tags,
         bool Accessible, bool Completed, string Kind,
-        string MapType, string MapGroup, IReadOnlyList<string> MapDataTags)
+        string MapType, string MapGroup, IReadOnlyList<string> MapDataTags,
+        string HideoutReward = "", bool HideoutRewardScarce = false)
     {
         /// <summary>The node's atlas grid coordinate (<see cref="Poe2Offsets.AtlasNode.GridPos"/>) — the
         /// key into the connection graph for routing (unique per node; stable while the atlas is open).</summary>
@@ -149,7 +152,7 @@ public sealed class Poe2Atlas
     private int _nodeRetry;      // throttle re-detection when not located
     private int _hiddenTicks;    // counts ticks the cached canvas read as hidden (self-heal a stale cache)
     // Map names and content tags are cached per element and resolved in batches.
-    private readonly Dictionary<nint, (string code, string map, string[] content, AtlasMapData.MapMeta meta)> _tagCache = new();
+    private readonly Dictionary<nint, (string code, string map, string[] content, AtlasMapData.MapMeta meta, string reward, bool scarce, bool isPlayerHideout)> _tagCache = new();
     private static readonly string[] NoTags = Array.Empty<string>();
 
     // Atlas adjacency is cached until the canvas's edge vector changes bounds.
@@ -277,13 +280,14 @@ public sealed class Poe2Atlas
             if (!_tagCache.TryGetValue(el, out var resolved))
             {
                 if (resolveBudget > 0) { resolved = ResolveTags(el); _tagCache[el] = resolved; resolveBudget--; }
-                else { resolved = ("", "", NoTags, default); allCached = false; } // budget spent — retried next call (not cached)
+                else { resolved = ("", "", NoTags, default, "", false, false); allCached = false; } // budget spent — retried next call (not cached)
             }
-            var kind = IsUsableRecruitmentOutpost(resolved.code, accessible, completed)
+            var kind = resolved.isPlayerHideout ? PlayerHideoutKind
+                : IsUsableRecruitmentOutpost(resolved.code, accessible, completed)
                 ? UsableOutpostKind : Classify(resolved.code);
             var meta = resolved.meta;             // offline maps.json classification (type/group/tags); default when unmapped
             outNodes.Add(new AtlasNodeLive(el, id, content, state, biome, flags, 0, x, y, w, h, scale, visible, 0, gridX, gridY, resolved.map, resolved.code, resolved.content, accessible, completed, kind,
-                meta.Type ?? "", meta.Group ?? "", meta.Tags ?? NoTags));
+                meta.Type ?? "", meta.Group ?? "", meta.Tags ?? NoTags, resolved.reward, resolved.scarce));
         }
         if (matched < 8) { outNodes.Clear(); Invalidate(); return false; } // canvas no longer the node container
         AllTagsResolved = allCached;   // true once every node's tags are cached (seed defaults only then)
@@ -600,7 +604,7 @@ public sealed class Poe2Atlas
     /// the headline content (row+0x38 → content row +0x30 name, e.g. "Powerful Map Boss") plus the league
     /// mechanics harvested from the stats sub-struct (row+0x50): stat ids "map_atlas_node_has_&lt;x&gt;"
     /// → "X" (Breach, Delirium, …). Validated live 2026-06-07; re-confirm offsets via Research --atlas-resolve.</summary>
-    private (string code, string map, string[] content, AtlasMapData.MapMeta meta) ResolveTags(nint el)
+    private (string code, string map, string[] content, AtlasMapData.MapMeta meta, string reward, bool scarce, bool isPlayerHideout) ResolveTags(nint el)
     {
         string code = "", name = "";
         var worldArea = Ptr(el + Poe2.AtlasNode.WorldArea);
@@ -665,7 +669,85 @@ public sealed class Poe2Atlas
         foreach (var bc in BadgeContentsNoLock(el))
             if (!tags.Contains(bc)) tags.Add(bc);
 
-        return (code, map, tags.Count == 0 ? NoTags : tags.ToArray(), meta);
+        var isPlayerHideout = IsPlayerHideoutElement(el);
+        var reward = "";
+        var scarce = false;
+        if (isPlayerHideout && ReadPlayerHideoutReward(el) is { } hr)
+        {
+            reward = hr.Name;
+            scarce = hr.Scarce;
+        }
+        return (code, map, tags.Count == 0 ? NoTags : tags.ToArray(), meta, reward, scarce, isPlayerHideout);
+    }
+
+    // --- Player Hideouts on the Atlas -------------------------------------------------------------
+    // A "Player Hideout" node (other players' submitted hideout) is a normal atlas element whose UI
+    // name row id is "PlayerAtlasHideout"; its reward lives in an EndgamePlayerHideoutRewards.dat row
+    // reachable from the element (+0x3F8/0x400 in the 2026-12 build; the table object is located by
+    // its file name instead of a hard-coded offset). Offsets verified live 2026-12-26.
+    private const int AtlasNodeNameRow = 0x310;
+    private int _hideoutRewardOffset = 0x400;
+
+    internal readonly record struct HideoutRewardInfo(string Name, bool Scarce);
+
+    private static bool IsPrintableAscii(string s)
+    {
+        foreach (var c in s) if (c < ' ' || c > '~') return false;
+        return s.Length is >= 2 and <= 80;
+    }
+
+    private string? ReadShortText(nint addr)
+    {
+        if (!IsCanon(addr)) return null;
+        Span<byte> raw = stackalloc byte[160];
+        var n = _reader.TryReadBytes(addr, raw);
+        if (n <= 0) return null;
+        var bytes = raw[..n];
+        var utf16 = Encoding.Unicode.GetString(bytes);
+        var z = utf16.IndexOf('\0');
+        if (z >= 0) utf16 = utf16[..z];
+        if (IsPrintableAscii(utf16)) return utf16;
+        var ascii = Encoding.ASCII.GetString(bytes);
+        z = ascii.IndexOf('\0');
+        if (z >= 0) ascii = ascii[..z];
+        return IsPrintableAscii(ascii) ? ascii : null;
+    }
+
+    private bool IsPlayerHideoutElement(nint el)
+    {
+        var row = Ptr(el + AtlasNodeNameRow);
+        if (row == 0) return false;
+        var header = Ptr(row);
+        if (header == 0) return false;
+        return ReadShortText(Ptr(header)) == PlayerHideoutCode;
+    }
+
+    private bool IsRewardTable(nint el, int off)
+    {
+        var tbl = Ptr(el + off);
+        if (tbl == 0) return false;
+        var file = ReadShortText(Ptr(tbl + 8));
+        return file is not null && file.EndsWith("EndgamePlayerHideoutRewards.dat", StringComparison.Ordinal);
+    }
+
+    private int FindRewardTableOffset(nint el)
+    {
+        for (var off = 0x300; off < 0x600; off += 8)
+            if (IsRewardTable(el, off)) return off;
+        return -1;
+    }
+
+    private HideoutRewardInfo? ReadPlayerHideoutReward(nint el)
+    {
+        var at = IsRewardTable(el, _hideoutRewardOffset) ? _hideoutRewardOffset : FindRewardTableOffset(el);
+        if (at < 0) return null;
+        _hideoutRewardOffset = at;
+        var row = Ptr(el + (at - 8));
+        if (row == 0) return null;
+        var name = ReadShortText(Ptr(row + 0x1E));
+        if (name is null) return null;
+        var tier = ReadShortText(Ptr(Ptr(row + 0x27)));
+        return new HideoutRewardInfo(name, tier is not null && tier.EndsWith("Scarce", StringComparison.Ordinal));
     }
 
     /// <summary>Read a NUL/garbage-terminated ASCII run at <paramref name="addr"/> (stat ids are ASCII).</summary>
