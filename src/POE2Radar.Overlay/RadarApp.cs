@@ -1966,6 +1966,8 @@ public sealed class RadarApp : IDisposable
         if (_shutdown || !cfg.Enabled) return "Enable the Expedition planner first.";
         if (!ReferenceEquals(cfg, _expSettings) || !_expSnap.HasEncounter || _expSnap.Detonated)
             return "Waiting for an active Expedition encounter.";
+        if (!_expSnap.DetonatorKnown)
+            return "Walk near the Expedition detonator so the plan can start from it.";
         if (_expTerrain == null) return "Waiting for terrain data.";
         if (_expSnap.PlacedExplosives.Count > 0 || (_expSnap.CounterVerified && _expSnap.RemainingExplosives < _expSnap.TotalExplosives))
             return "Start the search before placing explosives.";
@@ -2078,6 +2080,7 @@ public sealed class RadarApp : IDisposable
         {
             hasEncounter = snap.HasEncounter,
             startBlockedReason,
+            detonatorKnown = snap.DetonatorKnown,
             counterVerified = snap.CounterVerified,
             detonated = snap.Detonated,
             isLogbook = snap.IsLogbook,

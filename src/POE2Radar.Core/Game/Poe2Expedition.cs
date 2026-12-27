@@ -52,7 +52,8 @@ public sealed class Poe2Expedition
         IReadOnlyList<Remnant> Remnants,
         IReadOnlyList<Target> Targets,
         IReadOnlyList<Vector3> PlacedExplosives,
-        bool CounterVerified = true)
+        bool CounterVerified = true,
+        bool DetonatorKnown = false)
     {
         public static readonly Snapshot None = new(
             false, false, false, NumVec2.Zero, default, 0, 0, 0, 0,
@@ -145,7 +146,10 @@ public sealed class Poe2Expedition
                 _hasDetonator = true;
                 _detonatorGrid = e.Grid;
                 _detonatorWorld = e.World;
-                if (e.IconComplete) _detonated = true;
+                // In 1.0 Grand Expedition Logbooks the detonator icon completes when the encounter
+                // is armed/used for placement, not when the chain detonates; ignore it there so the
+                // planner stays available.
+                if (e.IconComplete && !isLogbook) _detonated = true;
                 continue;
             }
 
@@ -194,7 +198,10 @@ public sealed class Poe2Expedition
             }
         }
 
-        if (!_hasDetonator)
+        // Classic map Expedition encounters need the Detonator entity. Grand Expedition Logbooks
+        // (isLogbook) are detected from the area itself: the detonator is only streamed in when the
+        // player walks near it, so requiring it would hide the planner across most of the map.
+        if (!_hasDetonator && !isLogbook)
             return Snapshot.None;
 
         // Read area bonus modifiers (Explosive Radius / Range %) once per area from UiRoot[6].
@@ -246,7 +253,7 @@ public sealed class Poe2Expedition
         }
 
         return new Snapshot(
-            HasEncounter: _hasDetonator,
+            HasEncounter: _hasDetonator || isLogbook,
             Detonated: _detonated,
             IsLogbook: isLogbook,
             DetonatorGrid: _detonatorGrid,
@@ -260,7 +267,8 @@ public sealed class Poe2Expedition
             Remnants: _remnants.Values.ToArray(),
             Targets: allTargets,
             PlacedExplosives: placed,
-            CounterVerified: remaining >= 0);
+            CounterVerified: remaining >= 0,
+            DetonatorKnown: _hasDetonator);
     }
 
     public static TargetKind? ClassifyMarker(string subMeta)
@@ -301,7 +309,7 @@ public sealed class Poe2Expedition
     {
         // Fast path: cached HUD counter element if still valid and visible.
         if (_hudCounterEl != 0 && Ptr(_hudCounterEl + Poe2.UiElement.Self) == _hudCounterEl &&
-            TryCounterFromDetonatorPanel(_hudPanelEl) == _hudCounterEl)
+            HierarchicallyVisible(_hudCounterEl))
         {
             var s = ReadStdWString(_hudCounterEl + Poe2.UiElement.Text).Trim();
             if (int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out var cachedCount) && cachedCount is >= 0 and <= 99)
@@ -317,11 +325,11 @@ public sealed class Poe2Expedition
         if (uiRoot == 0) return -1;
 
         // Root child indices change as league UI panels mount; check the preferred index first, followed
-        // by all visible root children for the validated detonator panel layout.
+        // by all visible root children for both known detonator panel layouts (`.10.17` classic and
+        // 1.0.1 `.10.16.1` expedition_hud_display).
         if (Children(uiRoot, out var rootFirst, out var rootCount) && rootCount > 0 && rootCount <= 256)
         {
             int preferred = Poe2.Expedition.HudUiChildIndex;
-            // Probe preferred index first, then every visible root child for the exact `.10.17` detonator panel.
             for (int pass = 0; pass < 2; pass++)
             {
                 for (long i = 0; i < rootCount; i++)
@@ -330,15 +338,16 @@ public sealed class Poe2Expedition
                     if (pass == 1 && i == preferred) continue;
                     var hud = Ptr(rootFirst + (nint)(i * 8));
                     if (hud == 0 || !HierarchicallyVisible(hud)) continue;
-                    var known = Child(Child(hud, 10), 17);
-                    var counter = TryCounterFromDetonatorPanel(known);
-                    if (counter != 0)
+                    var right = Child(hud, 10);
+                    if (right == 0) continue;
+                    foreach (var panel in new[] { Child(right, 17), Child(Child(right, 16), 1), Child(right, 16) })
                     {
-                        var s = ReadStdWString(counter + Poe2.UiElement.Text).Trim();
-                        if (int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) && n is >= 0 and <= 99)
+                        if (panel == 0) continue;
+                        var n = TryReadCounterFromPanel(panel, out var counterEl);
+                        if (n >= 0)
                         {
-                            _hudCounterEl = counter;
-                            _hudPanelEl = known;
+                            _hudCounterEl = counterEl;
+                            _hudPanelEl = panel;
                             return n;
                         }
                     }
@@ -346,16 +355,18 @@ public sealed class Poe2Expedition
             }
         }
 
-        // Bounded structural fallback inside the two observed HUD containers: locate element with "place explosives" text,
-        // then check sibling subtree for the visible integer counter.
+        // Bounded structural fallback: locate an element with "place explosives" text, then scan its
+        // ancestor subtree for the visible integer counter.
         var q = new Queue<(nint el, int d)>();
-        foreach (var index in new[] { Poe2.Expedition.HudUiChildIndex, 102 }.Distinct())
-        {
-            var hud = Child(uiRoot, index);
-            if (hud != 0 && HierarchicallyVisible(hud)) q.Enqueue((hud, 0));
-        }
         var seen = new HashSet<nint>();
-        while (q.Count > 0 && seen.Count < 600)
+        if (Children(uiRoot, out var rf, out var rc))
+            for (long i = 0; i < Math.Min(rc, 256); i++)
+            {
+                var hud = Ptr(rf + (nint)(i * 8));
+                if (hud != 0 && HierarchicallyVisible(hud)) q.Enqueue((hud, 0));
+            }
+        int scanned = 0;
+        while (q.Count > 0 && scanned++ < 2500)
         {
             var (el, d) = q.Dequeue();
             if (el == 0 || d > 7 || !seen.Add(el)) continue;
@@ -363,13 +374,12 @@ public sealed class Poe2Expedition
             if (txt.Contains("place explosives", StringComparison.OrdinalIgnoreCase))
             {
                 var panel = Ptr(Ptr(Ptr(el + Poe2.UiElement.Parent) + Poe2.UiElement.Parent) + Poe2.UiElement.Parent);
-                var c = TryCounterFromDetonatorPanel(panel);
-                if (c != 0)
+                if (panel != 0)
                 {
-                    var s = ReadStdWString(c + Poe2.UiElement.Text).Trim();
-                    if (int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) && n is >= 0 and <= 99)
+                    var n = TryReadCounterFromPanel(panel, out var counterEl);
+                    if (n >= 0)
                     {
-                        _hudCounterEl = c;
+                        _hudCounterEl = counterEl;
                         _hudPanelEl = panel;
                         return n;
                     }
@@ -381,14 +391,50 @@ public sealed class Poe2Expedition
         return -1;
     }
 
-    private nint TryCounterFromDetonatorPanel(nint panel)
+    /// <summary>Read the remaining-explosives counter from a detonator panel. Supports the classic
+    /// <c>panel.1.0.0</c> hint + <c>panel.1.1.0.0.0</c> counter layout, and falls back to a bounded
+    /// subtree scan (1.0.1 moved the panel under <c>expedition_hud_display</c>).</summary>
+    private int TryReadCounterFromPanel(nint panel, out nint counterEl)
     {
-        if (panel == 0 || Ptr(panel + Poe2.UiElement.Self) != panel) return 0;
+        counterEl = 0;
+        if (panel == 0 || Ptr(panel + Poe2.UiElement.Self) != panel || !HierarchicallyVisible(panel)) return -1;
         var hint = Child(Child(Child(panel, 1), 0), 0);
-        if (hint == 0 || !ReadStdWString(hint + Poe2.UiElement.Text).Contains("place explosives", StringComparison.OrdinalIgnoreCase))
-            return 0;
-        var c = Child(Child(Child(Child(Child(panel, 1), 1), 0), 0), 0);
-        return c != 0 && HierarchicallyVisible(c) ? c : 0;
+        if (hint != 0 && ReadStdWString(hint + Poe2.UiElement.Text).Contains("place explosives", StringComparison.OrdinalIgnoreCase))
+        {
+            var c = Child(Child(Child(Child(Child(panel, 1), 1), 0), 0), 0);
+            if (c != 0 && HierarchicallyVisible(c))
+            {
+                var s = ReadStdWString(c + Poe2.UiElement.Text).Trim();
+                if (int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) && n is >= 0 and <= 99)
+                {
+                    counterEl = c;
+                    return n;
+                }
+            }
+        }
+        // Generic scan: find a visible integer text element next to a "place explosives" hint.
+        var q = new Queue<(nint el, int d)>();
+        var seen = new HashSet<nint>();
+        q.Enqueue((panel, 0));
+        int value = -1; nint elFound = 0; bool hintSeen = false;
+        while (q.Count > 0 && seen.Count < 200)
+        {
+            var (el, d) = q.Dequeue();
+            if (el == 0 || d > 6 || !seen.Add(el) || !HierarchicallyVisible(el)) continue;
+            var txt = ReadStdWString(el + Poe2.UiElement.Text).Trim();
+            if (txt.Contains("explosive", StringComparison.OrdinalIgnoreCase)) hintSeen = true;
+            if (value < 0 && txt.Length is > 0 and <= 3 &&
+                int.TryParse(txt, NumberStyles.Integer, CultureInfo.InvariantCulture, out var v) && v is >= 0 and <= 99)
+            { value = v; elFound = el; }
+            if (Children(el, out var f, out var cn) && cn <= 64)
+                for (long i = 0; i < cn; i++) q.Enqueue((Ptr(f + (nint)(i * 8)), d + 1));
+        }
+        if (hintSeen && value >= 0 && elFound != 0)
+        {
+            counterEl = elFound;
+            return value;
+        }
+        return -1;
     }
 
     private void ReadAreaBonuses(nint inGameState)
