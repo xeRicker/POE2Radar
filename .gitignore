@@ -420,8 +420,8 @@ resources/_reference/
 publish/
 POE2Radar-*-win-x64.zip
 
-# local run folder (built exes + per-user config/icons; not part of the repo)
-executables/
+# local run folder (built launch exe + per-user config/icons; not part of the repo)
+exe/
 
 
 # local-only scratch + reference material (community notes, third-party dumps)
