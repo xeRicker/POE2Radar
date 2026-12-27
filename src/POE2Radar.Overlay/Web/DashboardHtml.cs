@@ -486,6 +486,7 @@ internal static class DashboardHtml
               <span class="hint-row" style="opacity:.7;margin-right:2px">Quick&nbsp;set:</span>
               <button class="chip" data-preset="castles">Castles</button>
               <button class="chip" data-preset="outposts">Outposts</button>
+              <button class="chip" data-preset="hideouts">Player Hideouts</button>
               <button class="chip" data-preset="citadels">&#9733; Citadels</button>
               <button class="chip" data-preset="deadly">&#9760; Deadly Boss</button>
               <button class="chip" data-preset="bosses">Bosses</button>
@@ -1794,6 +1795,7 @@ $$('[data-group]').forEach(b=>b.addEventListener('click',()=>{ atlasGroup=b.data
 const ATLAS_PRESETS={
   castles: {m:r=>r.group==='Kind'&&r.title==='Castle', trk:1,nav:1,arw:1},
   outposts:{m:r=>r.group==='Kind'&&r.title==='Usable Outpost', trk:1,nav:0,arw:0},
+  hideouts:{m:r=>r.group==='Kind'&&r.title==='Player Hideout', trk:1,nav:1,arw:0},
   citadels:{m:r=>r.cat==='Citadel'||/citadel/i.test(r.title), trk:1,nav:1,arw:1},
   deadly:  {m:r=>/deadly/i.test(r.title),                     trk:1,nav:1,arw:0},
   bosses:  {m:r=>/boss/i.test(r.title),                       trk:1,nav:0,arw:0},
