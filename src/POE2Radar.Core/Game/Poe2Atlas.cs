@@ -20,15 +20,25 @@ public sealed class Poe2Atlas
     public const string UsableOutpostKind = "Usable Outpost";
     public const string PlayerHideoutCode = "PlayerAtlasHideout";
     public const string PlayerHideoutKind = "Player Hideout";
+    public const string AtlasHideoutKind = "Atlas Hideout";
 
     public static bool IsUsableRecruitmentOutpost(string code, bool accessible, bool completed) =>
         string.Equals(code, RecruitmentOutpostCode, StringComparison.Ordinal) && accessible && !completed;
+
+    /// <summary>A live player-hideout atlas node: the generic PlayerAtlasHideout code or a claimed
+    /// hideout tileset node ("HideoutDivine" = Apex of Divinity Hideout, shown as "&lt;owner&gt;#1234's
+    /// Hideout"). MapHideout*_Claimable nodes are Atlas Hideout map nodes and deliberately excluded.</summary>
+    public static bool IsPlayerHideoutCode(string code) =>
+        code == PlayerHideoutCode || code.StartsWith("Hideout", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Archetype class derived from the code — drives "valuable map" filtering. (Per-node rolled
     /// content like a boss modifier isn't reachable; this is the map TYPE's inherent class.)</summary>
     public static string Classify(string code)
     {
-        if (code == PlayerHideoutCode) return PlayerHideoutKind;
+        if (IsPlayerHideoutCode(code)) return PlayerHideoutKind;
+        // Hidden Atlas Hideout maps (Felled / Shrine / Canal / Limestone, code like
+        // "MapHideoutFelled_Claimable"): the client knows their position even while locked/fogged.
+        if (code.StartsWith("MapHideout", StringComparison.OrdinalIgnoreCase)) return AtlasHideoutKind;
         if (code.StartsWith("Conquerors_Castle_", StringComparison.Ordinal)) return "Castle";
         // Jade Isles uses a Citadel-shaped internal ID but is an anomaly boss map (PR #21).
         if (code == "MapUberBoss_JadeCitadel") return "Boss";
@@ -339,8 +349,46 @@ public sealed class Poe2Atlas
         if (TryReadGraph(Poe2.AtlasGraph.ConnectionsVec, nodes) ||
             TryReadGraph(Poe2.AtlasGraph.StandaloneConnectionsVec, nodes) ||
             TryReadGraph(Poe2.AtlasGraph.EarlierConnectionsVec, nodes) ||
-            TryReadGraph(Poe2.AtlasGraph.ConnectionsVec, nodes, requireStrongMatch: false)) return;
+            TryReadGraph(Poe2.AtlasGraph.LegacyConnectionsVec, nodes) ||
+            TryReadGraph(Poe2.AtlasGraph.LegacyStandaloneConnectionsVec, nodes) ||
+            TryReadGraph(Poe2.AtlasGraph.LegacyEarlierConnectionsVec, nodes) ||
+            TryReadGraph(Poe2.AtlasGraph.ConnectionsVec, nodes, requireStrongMatch: false) ||
+            TryDiscoverGraph(nodes)) return;
         ClearGraph();
+    }
+
+    /// <summary>Fallback for game patches that move the canvas edge vector without notice: scan the
+    /// canvas container for a 20-byte-stride vector whose edge endpoints agree with the live node grids
+    /// (≥90% match). The discovered offset is cached in <see cref="_graphOffset"/> by
+    /// <see cref="TryReadGraph"/>. Caller holds <see cref="_nodeLock"/>.</summary>
+    private bool TryDiscoverGraph(List<AtlasNodeLive> nodes)
+    {
+        if (_nodeCanvas == 0 || nodes.Count < 20) return false;
+        var grids = nodes.Select(n => n.Grid).ToHashSet();
+        for (var offset = 0x80; offset <= 0x900; offset += 8)
+        {
+            var begin = Ptr(_nodeCanvas + offset);
+            if (begin == 0 || !_reader.TryReadStruct<nint>(_nodeCanvas + offset + 8, out var end)) continue;
+            var bytes = (long)end - (long)begin;
+            if (bytes <= 0 || bytes % Poe2.AtlasGraph.EdgeStride != 0 || bytes / Poe2.AtlasGraph.EdgeStride > 200000) continue;
+            var count = (int)(bytes / Poe2.AtlasGraph.EdgeStride);
+            if (count < 20) continue;
+            var buf = new byte[count * Poe2.AtlasGraph.EdgeStride];
+            if (_reader.TryReadBytes(begin, buf) < buf.Length) continue;
+            var good = 0;
+            for (var i = 0; i < count; i++)
+            {
+                var o = i * Poe2.AtlasGraph.EdgeStride;
+                var sx = BitConverter.ToInt32(buf, o + Poe2.AtlasGraph.EdgeSourceOff);
+                var sy = BitConverter.ToInt32(buf, o + Poe2.AtlasGraph.EdgeSourceOff + 4);
+                var dx = BitConverter.ToInt32(buf, o + Poe2.AtlasGraph.EdgeTargetOff);
+                var dy = BitConverter.ToInt32(buf, o + Poe2.AtlasGraph.EdgeTargetOff + 4);
+                if (grids.Contains((sx, sy)) && grids.Contains((dx, dy)) && (sx != dx || sy != dy)) good++;
+            }
+            if (good < Math.Max(20, count * 9 / 10)) continue;
+            if (TryReadGraph(offset, nodes)) return true;
+        }
+        return false;
     }
 
     private bool TryReadGraph(int offset, List<AtlasNodeLive> nodes, bool requireStrongMatch = true)
@@ -669,7 +717,7 @@ public sealed class Poe2Atlas
         foreach (var bc in BadgeContentsNoLock(el))
             if (!tags.Contains(bc)) tags.Add(bc);
 
-        var isPlayerHideout = IsPlayerHideoutElement(el);
+        var isPlayerHideout = IsPlayerHideoutElement(el) || IsPlayerHideoutCode(code);
         var reward = "";
         var scarce = false;
         if (isPlayerHideout && ReadPlayerHideoutReward(el) is { } hr)

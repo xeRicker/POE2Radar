@@ -671,12 +671,16 @@ public static class Poe2
         public const int DataMapId   = 0x290;  // ✓ live 2026-09-05 — ptr chain → UTF-16 "MapXxx" (the ROLLED map). 2026-09-05: was 0x2A0.  // ptr chain → UTF-16 "MapXxx"
     }
 
-    /// <summary>Steam 27464856. Validated all 1,007 source/target pairs against the live node grids.</summary>
+    /// <summary>Steam 27464856, re-validated 2026-12-24: the edge vector moved +0x50 (0x5F8 → 0x648);
+    /// the pre-patch offsets are kept as fallbacks (Poe2Atlas also has a canvas scan fallback).</summary>
     public static class AtlasGraph
     {
-        public const int ConnectionsVec = 0x5F8;
-        public const int StandaloneConnectionsVec = 0x5F0;
-        public const int EarlierConnectionsVec = 0x5E8;
+        public const int ConnectionsVec = 0x648;
+        public const int StandaloneConnectionsVec = 0x640;
+        public const int EarlierConnectionsVec = 0x638;
+        public const int LegacyConnectionsVec = 0x5F8;
+        public const int LegacyStandaloneConnectionsVec = 0x5F0;
+        public const int LegacyEarlierConnectionsVec = 0x5E8;
         public const int EdgeStride     = 20;
         public const int EdgeSourceOff  = 0x04;  // StdTuple2D<int>
         public const int EdgeTargetOff  = 0x0C;  // StdTuple2D<int>

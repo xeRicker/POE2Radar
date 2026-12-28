@@ -427,3 +427,6 @@ exe/
 # local-only scratch + reference material (community notes, third-party dumps)
 resources/
 
+# AI planning/spec notes — kept out of the repo
+docs/
+
